@@ -1,16 +1,16 @@
 <!DOCTYPE html>
- <html lang="ru">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>Монетка на QR-коде</title>
+<title>Магический шар на QR-коде</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;color:#fff}
 #video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
 #gl{position:fixed;inset:0;width:100%;height:100%}
 #ui{position:fixed;top:10px;left:10px;right:10px;z-index:2;display:flex;gap:8px;flex-wrap:wrap}
 button{padding:10px 14px;border:0;border-radius:10px;background:#fff;color:#000;font-size:16px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.4)}
-#status{position:fixed;bottom:12px;left:10px;right:10px;text-align:center;text-shadow:0 0 4px #000;z-index:2;font-size:20px;font-weight:600}
+#status{position:fixed;bottom:12px;left:10px;right:10px;text-align:center;text-shadow:0 0 4px #000;z-index:2;font-size:18px}
 </style>
 </head>
 <body>
@@ -28,14 +28,20 @@ button{padding:10px 14px;border:0;border-radius:10px;background:#fff;color:#000;
 const $ = id => document.getElementById(id);
 const video = $('video'), statusEl = $('status');
 
-// Текст QR-кода, на который появляется монетка. Поменяй на своё слово.
-const REQUIRED_CODE = 'MONETA';
+// Текст QR-кода, на который реагирует шар. Поменяй на свой.
+const REQUIRED_CODE = 'SHAR';
 
-// Честный случайный выбор через криптогенератор
-function randomBit() {
+// Ответы в стиле магического шара (короткие, чтобы помещались в окошке)
+const ANSWERS = [
+  'МОЖЕШЬ ПОЛОЖИТЬСЯ', 'ОТВЕТ ТУМАНЕН, СПРОСИ ЕЩЁ', 'СПРОСИ ПОЗЖЕ',
+  'СОСРЕДОТОЧЬСЯ И СПРОСИ СНОВА', 'МОЙ ОТВЕТ — НЕТ', 'ПЕРСПЕКТИВЫ НЕ ОЧЕНЬ',
+  'ОЧЕНЬ СОМНИТЕЛЬНО', 'БЕЗ СОМНЕНИЙ', 'ДА, ТОЧНО', 'ВСЁ УКАЗЫВАЕТ НА ДА',
+  'СКОРЕЕ ВСЕГО', 'ЛУЧШЕ НЕ ГОВОРИТЬ', 'НЕ РАССЧИТЫВАЙ НА ЭТО', 'ЗАЧЁТ БУДЕТ!'
+];
+function randomIndex(n) {
   const a = new Uint32Array(1);
   crypto.getRandomValues(a);
-  return a[0] % 2 === 0;   // true = ДА, false = НЕТ
+  return a[0] % n;
 }
 
 // ---------- three.js ----------
@@ -43,56 +49,75 @@ const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antiali
 renderer.setPixelRatio(devicePixelRatio);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(50, 1, 1, 10000);
-scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
 const sun = new THREE.DirectionalLight(0xffffff, 0.9);
 sun.position.set(0.5, 0.8, 1.2);
 scene.add(sun);
 
-const pivot = new THREE.Group();   // положение и размер QR
-const tilt = new THREE.Group();    // наклон листа
+// pivot: положение и размер QR; tilt: наклон листа; body: сам шар (качается при тряске)
+const pivot = new THREE.Group();
+const tilt = new THREE.Group();
+const body = new THREE.Group();
 pivot.add(tilt);
+tilt.add(body);
 pivot.visible = false;
 scene.add(pivot);
 
-// Текстура стороны монетки с надписью
-function faceTexture(text) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const x = c.getContext('2d');
-  const g = x.createRadialGradient(90, 80, 20, 128, 128, 140);
-  g.addColorStop(0, '#fff3a0');
-  g.addColorStop(0.6, '#e0a800');
-  g.addColorStop(1, '#8a6000');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 256, 256);
-  x.fillStyle = '#4a3200';
-  x.font = 'bold 110px system-ui';
-  x.textAlign = 'center';
-  x.textBaseline = 'middle';
-  x.fillText(text, 128, 138);
-  const t = new THREE.CanvasTexture(c);
-  return t;
-}
-const yesTex = faceTexture('ДА');
-const noTex = faceTexture('НЕТ');
-noTex.wrapS = THREE.RepeatWrapping;
-noTex.repeat.x = -1;               // обратная сторона не должна быть зеркальной
-noTex.offset.x = 1;
-
-// Монетка: цилиндр, верхняя и нижняя грани = ДА и НЕТ
-const coinMesh = new THREE.Mesh(
-  new THREE.CylinderGeometry(0.5, 0.5, 0.12, 64),
-  [
-    new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 0.8, roughness: 0.3 }), // бок
-    new THREE.MeshStandardMaterial({ map: yesTex, metalness: 0.5, roughness: 0.35 }),    // верх = ДА
-    new THREE.MeshStandardMaterial({ map: noTex, metalness: 0.5, roughness: 0.35 })      // низ = НЕТ
-  ]
+// Чёрный глянцевый шар
+const ball = new THREE.Mesh(
+  new THREE.SphereGeometry(0.5, 64, 64),
+  new THREE.MeshPhysicalMaterial({ color: 0x08080a, roughness: 0.2, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.08 })
 );
-coinMesh.rotation.x = Math.PI / 2; // верхняя грань смотрит на камеру
-const flipper = new THREE.Group();  // вращается при броске
-flipper.add(coinMesh);
-flipper.position.z = 0.6;           // монетка стоит над QR-кодом
-tilt.add(flipper);
+ball.position.z = 0.5;
+body.add(ball);
+
+// Серебряное кольцо вокруг окошка
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(0.3, 0.025, 16, 64),
+  new THREE.MeshStandardMaterial({ color: 0x9a9aa6, metalness: 0.9, roughness: 0.25 })
+);
+ring.position.z = 0.99;
+body.add(ring);
+
+// Синее треугольное окошко с ответом
+const winCanvas = document.createElement('canvas');
+winCanvas.width = winCanvas.height = 512;
+const wctx = winCanvas.getContext('2d');
+const winTex = new THREE.CanvasTexture(winCanvas);
+
+const shape = new THREE.Shape();
+shape.moveTo(-0.22, -0.16);
+shape.lineTo(0.22, -0.16);
+shape.lineTo(0, 0.22);
+shape.closePath();
+const winGeo = new THREE.ShapeGeometry(shape);
+// Растягиваем текстуру на треугольник
+const wpos = winGeo.attributes.position;
+const wuv = new Float32Array(wpos.count * 2);
+for (let i = 0; i < wpos.count; i++) {
+  wuv[i * 2] = (wpos.getX(i) + 0.22) / 0.44;
+  wuv[i * 2 + 1] = (wpos.getY(i) + 0.16) / 0.38;
+}
+winGeo.setAttribute('uv', new THREE.BufferAttribute(wuv, 2));
+const win = new THREE.Mesh(winGeo, new THREE.MeshBasicMaterial({ map: winTex }));
+win.position.z = 1.02;
+body.add(win);
+
+// Свечение вокруг
+const haloC = document.createElement('canvas');
+haloC.width = haloC.height = 256;
+const hctx = haloC.getContext('2d');
+const hg = hctx.createRadialGradient(128, 128, 40, 128, 128, 128);
+hg.addColorStop(0, 'rgba(70,100,255,0.6)');
+hg.addColorStop(1, 'rgba(70,100,255,0)');
+hctx.fillStyle = hg;
+hctx.fillRect(0, 0, 256, 256);
+const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: new THREE.CanvasTexture(haloC), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+}));
+halo.scale.set(2.6, 2.6, 1);
+halo.position.z = 0.5;
+tilt.add(halo);
 
 // Сглаженные значения
 const target = { x: 0, y: 0, s: 1, a: 0, t: 0, axis: 'x' };
@@ -151,32 +176,56 @@ function updateFromQR(code, m) {
   target.axis = lu < lv ? 'y' : 'x';
 }
 
-// ---------- бросок монетки ----------
-let angle = 0, flipping = false, lastSeen = -Infinity;
-let animFrom = 0, animTo = 0, animStart = 0, pendingResult = null;
-const ANIM_MS = 1400;
+// ---------- окошко и ответ ----------
+let shakeT = 0, askTimer = null, lastSeen = -Infinity;
 
-function flip() {
-  if (flipping) return;
-  if (!pivot.visible && performance.now() - lastSeen > 3000) return;
-  flipping = true;
-  pendingResult = randomBit() ? 'ДА' : 'НЕТ';
-  // Итоговый угол: кратен 2π — видна ДА, кратен π — видна НЕТ
-  const want = pendingResult === 'ДА' ? 0 : Math.PI;
-  const twoPi = Math.PI * 2;
-  const cur = ((angle % twoPi) + twoPi) % twoPi;
-  const mod = ((want - cur) % twoPi + twoPi) % twoPi;
-  const delta = twoPi * 4 + mod;
-  animFrom = angle;
-  angle += delta;
-  animTo = angle;
-  animStart = performance.now();
-  statusEl.textContent = '...';
+function wrap(text, maxW) {
+  wctx.font = 'bold 46px system-ui';
+  const words = text.split(' '), lines = [];
+  let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (wctx.measureText(t).width > maxW && line) { lines.push(line); line = w; }
+    else line = t;
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
-$('gl').addEventListener('pointerdown', flip);
+function drawWindow(text) {
+  const g = wctx.createRadialGradient(256, 380, 20, 256, 380, 340);
+  g.addColorStop(0, '#5d7dff');
+  g.addColorStop(1, '#1230d0');
+  wctx.fillStyle = g;
+  wctx.fillRect(0, 0, 512, 512);
+  wctx.fillStyle = '#ffffff';
+  wctx.shadowColor = '#9bb4ff';
+  wctx.shadowBlur = 12;
+  wctx.textAlign = 'center';
+  wctx.textBaseline = 'middle';
+  wctx.font = 'bold 46px system-ui';
+  const lines = wrap(text, 300);
+  const lh = 56;
+  lines.forEach((l, i) => wctx.fillText(l, 256, 390 + (i - (lines.length - 1) / 2) * lh));
+  winTex.needsUpdate = true;
+}
 
-// Тряска телефона
+function ask() {
+  if (!pivot.visible && performance.now() - lastSeen > 3000) return;
+  drawWindow('...');
+  shakeT = 1;
+  clearTimeout(askTimer);
+  askTimer = setTimeout(() => {
+    drawWindow(ANSWERS[randomIndex(ANSWERS.length)]);
+  }, 900);
+}
+
+drawWindow('ТРЯСИ МЕНЯ');
+
+// Тап по экрану
+$('gl').addEventListener('pointerdown', ask);
+
+// Тряска телефона: ловим резкое изменение ускорения
 let prevAcc = null, lastShake = 0;
 function onMotion(e) {
   const a = e.accelerationIncludingGravity;
@@ -184,32 +233,40 @@ function onMotion(e) {
   const m = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
   if (prevAcc !== null && Math.abs(m - prevAcc) > 14 && Date.now() - lastShake > 1000) {
     lastShake = Date.now();
-    flip();
+    ask();
   }
   prevAcc = m;
 }
+function startMotion() {
+  addEventListener('devicemotion', onMotion);
+}
+// iPhone требует отдельного разрешения по нажатию кнопки
 if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
   $('motion').style.display = 'block';
   $('motion').onclick = async () => {
     try {
       const r = await DeviceMotionEvent.requestPermission();
       if (r === 'granted') {
-        addEventListener('devicemotion', onMotion);
+        startMotion();
         $('motion').style.display = 'none';
       } else {
-        alert('Датчики не разрешены. Тапай по монетке.');
+        alert('Датчики не разрешены. Тапай по шару.');
       }
     } catch (e) {
       alert('Не получилось включить датчики: ' + e.message);
     }
   };
 } else if (window.DeviceMotionEvent) {
-  addEventListener('devicemotion', onMotion);
+  startMotion();
 }
 
 // ---------- цикл ----------
+let last = performance.now();
 function loop(now) {
   requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const t = now / 1000;
 
   const m = vmap();
   if (m) {
@@ -218,15 +275,14 @@ function loop(now) {
       updateFromQR(code, m);
       pivot.visible = true;
       lastSeen = now;
-      if (!flipping && statusEl.textContent === '...') statusEl.textContent = 'Тапни или встряхни монетку';
-      else if (!flipping && !pendingResult) statusEl.textContent = 'Тапни или встряхни монетку';
+      statusEl.textContent = 'Трясни телефон или тапни по шару';
     } else {
       pivot.visible = false;
       statusEl.textContent = code ? 'Это не тот код' : 'Наведи камеру на QR-код';
     }
   }
 
-  // Сглаживание положения
+  // Сглаживание
   const k = 0.35;
   cur.x += (target.x - cur.x) * k;
   cur.y += (target.y - cur.y) * k;
@@ -240,19 +296,12 @@ function loop(now) {
   if (target.axis === 'x') tilt.rotation.x = cur.t;
   else tilt.rotation.y = cur.t;
 
-  // Анимация броска: монетка вращается вокруг горизонтальной оси и подлетает
-  if (flipping) {
-    const p = Math.min(1, (now - animStart) / ANIM_MS);
-    const e = 1 - Math.pow(1 - p, 3);
-    flipper.rotation.x = animFrom + (animTo - animFrom) * e;
-    flipper.position.z = 0.6 + Math.sin(p * Math.PI) * 0.6;
-    if (p >= 1) {
-      flipping = false;
-      flipper.position.z = 0.6;
-      statusEl.textContent = pendingResult;
-      statusEl.style.color = pendingResult === 'ДА' ? '#ffe98a' : '#ff8a8a';
-    }
-  }
+  // Тряска шара
+  if (shakeT > 0) shakeT = Math.max(0, shakeT - dt * 1.5);
+  body.position.x = shakeT * Math.sin(t * 40) * 0.06;
+  body.rotation.z = shakeT * Math.sin(t * 30) * 0.12;
+
+  halo.material.opacity = 0.5 + 0.1 * Math.sin(t * 2);
 
   renderer.render(scene, camera);
 }
@@ -276,3 +325,4 @@ requestAnimationFrame(loop);
 </script>
 </body>
 </html>
+
