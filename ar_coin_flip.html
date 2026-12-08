@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Монетка на QR-коде</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;color:#fff}
+#video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#gl{position:fixed;inset:0;width:100%;height:100%}
+#ui{position:fixed;top:10px;left:10px;right:10px;z-index:2;display:flex;gap:8px;flex-wrap:wrap}
+button{padding:10px 14px;border:0;border-radius:10px;background:#fff;color:#000;font-size:16px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.4)}
+#status{position:fixed;bottom:12px;left:10px;right:10px;text-align:center;text-shadow:0 0 4px #000;z-index:2;font-size:20px;font-weight:600}
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<canvas id="gl"></canvas>
+<div id="ui">
+  <button id="start">📷 Включить камеру</button>
+  <button id="motion" style="display:none">📳 Разрешить датчики</button>
+</div>
+<div id="status">Наведи камеру на QR-код</div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), statusEl = $('status');
+
+// Текст QR-кода, на который появляется монетка. Поменяй на своё слово.
+const REQUIRED_CODE = 'MONETA';
+
+// Честный случайный выбор через криптогенератор
+function randomBit() {
+  const a = new Uint32Array(1);
+  crypto.getRandomValues(a);
+  return a[0] % 2 === 0;   // true = ДА, false = НЕТ
+}
+
+// ---------- three.js ----------
+const renderer = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 1, 10000);
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+sun.position.set(0.5, 0.8, 1.2);
+scene.add(sun);
+
+const pivot = new THREE.Group();   // положение и размер QR
+const tilt = new THREE.Group();    // наклон листа
+pivot.add(tilt);
+pivot.visible = false;
+scene.add(pivot);
+
+// Текстура стороны монетки с надписью
+function faceTexture(text) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(90, 80, 20, 128, 128, 140);
+  g.addColorStop(0, '#fff3a0');
+  g.addColorStop(0.6, '#e0a800');
+  g.addColorStop(1, '#8a6000');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 256, 256);
+  x.fillStyle = '#4a3200';
+  x.font = 'bold 110px system-ui';
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.fillText(text, 128, 138);
+  const t = new THREE.CanvasTexture(c);
+  return t;
+}
+const yesTex = faceTexture('ДА');
+const noTex = faceTexture('НЕТ');
+noTex.wrapS = THREE.RepeatWrapping;
+noTex.repeat.x = -1;               // обратная сторона не должна быть зеркальной
+noTex.offset.x = 1;
+
+// Монетка: цилиндр, верхняя и нижняя грани = ДА и НЕТ
+const coinMesh = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.5, 0.5, 0.12, 64),
+  [
+    new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 0.8, roughness: 0.3 }), // бок
+    new THREE.MeshStandardMaterial({ map: yesTex, metalness: 0.5, roughness: 0.35 }),    // верх = ДА
+    new THREE.MeshStandardMaterial({ map: noTex, metalness: 0.5, roughness: 0.35 })      // низ = НЕТ
+  ]
+);
+coinMesh.rotation.x = Math.PI / 2; // верхняя грань смотрит на камеру
+const flipper = new THREE.Group();  // вращается при броске
+flipper.add(coinMesh);
+flipper.position.z = 0.6;           // монетка стоит над QR-кодом
+tilt.add(flipper);
+
+// Сглаженные значения
+const target = { x: 0, y: 0, s: 1, a: 0, t: 0, axis: 'x' };
+const cur = { x: 0, y: 0, s: 1, a: 0, t: 0 };
+
+let W = 0, H = 0;
+function fit() {
+  W = innerWidth; H = innerHeight;
+  renderer.setSize(W, H, false);
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+  camera.position.set(0, 0, H / (2 * Math.tan(THREE.MathUtils.degToRad(25))));
+  camera.lookAt(0, 0, 0);
+}
+addEventListener('resize', fit);
+fit();
+
+// ---------- кадр камеры -> экран ----------
+function vmap() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return null;
+  const s = Math.max(W / vw, H / vh);
+  return { vw, vh, s, ox: (W - vw * s) / 2, oy: (H - vh * s) / 2 };
+}
+function toScreen(m, p) {
+  return { x: m.ox + p.x * m.s, y: m.oy + p.y * m.s };
+}
+
+const scanC = document.createElement('canvas');
+const sctx = scanC.getContext('2d', { willReadFrequently: true });
+function findQR(m) {
+  scanC.width = m.vw;
+  scanC.height = m.vh;
+  sctx.drawImage(video, 0, 0);
+  const img = sctx.getImageData(0, 0, m.vw, m.vh);
+  return jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+}
+
+function updateFromQR(code, m) {
+  const loc = code.location;
+  const TL = toScreen(m, loc.topLeftCorner);
+  const TR = toScreen(m, loc.topRightCorner);
+  const BL = toScreen(m, loc.bottomLeftCorner);
+  const BR = toScreen(m, loc.bottomRightCorner);
+  const cx = (TL.x + TR.x + BL.x + BR.x) / 4;
+  const cy = (TL.y + TR.y + BL.y + BR.y) / 4;
+  const ux = TR.x - TL.x, uy = TR.y - TL.y;
+  const vx = BL.x - TL.x, vy = BL.y - TL.y;
+  const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+  target.x = cx - W / 2;
+  target.y = H / 2 - cy;
+  target.s = (lu + lv) / 2 * 1.1;
+  target.a = -Math.atan2(uy, ux);
+  const k = Math.min(lu, lv) / Math.max(lu, lv);
+  target.t = Math.acos(Math.min(1, k)) * 0.8;
+  target.axis = lu < lv ? 'y' : 'x';
+}
+
+// ---------- бросок монетки ----------
+let angle = 0, flipping = false, lastSeen = -Infinity;
+let animFrom = 0, animTo = 0, animStart = 0, pendingResult = null;
+const ANIM_MS = 1400;
+
+function flip() {
+  if (flipping) return;
+  if (!pivot.visible && performance.now() - lastSeen > 3000) return;
+  flipping = true;
+  pendingResult = randomBit() ? 'ДА' : 'НЕТ';
+  // Итоговый угол: кратен 2π — видна ДА, кратен π — видна НЕТ
+  const want = pendingResult === 'ДА' ? 0 : Math.PI;
+  const twoPi = Math.PI * 2;
+  const cur = ((angle % twoPi) + twoPi) % twoPi;
+  const mod = ((want - cur) % twoPi + twoPi) % twoPi;
+  const delta = twoPi * 4 + mod;
+  animFrom = angle;
+  angle += delta;
+  animTo = angle;
+  animStart = performance.now();
+  statusEl.textContent = '...';
+}
+
+$('gl').addEventListener('pointerdown', flip);
+
+// Тряска телефона
+let prevAcc = null, lastShake = 0;
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a) return;
+  const m = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+  if (prevAcc !== null && Math.abs(m - prevAcc) > 14 && Date.now() - lastShake > 1000) {
+    lastShake = Date.now();
+    flip();
+  }
+  prevAcc = m;
+}
+if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+  $('motion').style.display = 'block';
+  $('motion').onclick = async () => {
+    try {
+      const r = await DeviceMotionEvent.requestPermission();
+      if (r === 'granted') {
+        addEventListener('devicemotion', onMotion);
+        $('motion').style.display = 'none';
+      } else {
+        alert('Датчики не разрешены. Тапай по монетке.');
+      }
+    } catch (e) {
+      alert('Не получилось включить датчики: ' + e.message);
+    }
+  };
+} else if (window.DeviceMotionEvent) {
+  addEventListener('devicemotion', onMotion);
+}
+
+// ---------- цикл ----------
+function loop(now) {
+  requestAnimationFrame(loop);
+
+  const m = vmap();
+  if (m) {
+    const code = findQR(m);
+    if (code && code.data.trim() === REQUIRED_CODE) {
+      updateFromQR(code, m);
+      pivot.visible = true;
+      lastSeen = now;
+      if (!flipping && statusEl.textContent === '...') statusEl.textContent = 'Тапни или встряхни монетку';
+      else if (!flipping && !pendingResult) statusEl.textContent = 'Тапни или встряхни монетку';
+    } else {
+      pivot.visible = false;
+      statusEl.textContent = code ? 'Это не тот код' : 'Наведи камеру на QR-код';
+    }
+  }
+
+  // Сглаживание положения
+  const k = 0.35;
+  cur.x += (target.x - cur.x) * k;
+  cur.y += (target.y - cur.y) * k;
+  cur.s += (target.s - cur.s) * k;
+  cur.a += (target.a - cur.a) * k;
+  cur.t += (target.t - cur.t) * k;
+  pivot.position.set(cur.x, cur.y, 0);
+  pivot.scale.setScalar(Math.max(1, cur.s));
+  pivot.rotation.z = cur.a;
+  tilt.rotation.set(0, 0, 0);
+  if (target.axis === 'x') tilt.rotation.x = cur.t;
+  else tilt.rotation.y = cur.t;
+
+  // Анимация броска: монетка вращается вокруг горизонтальной оси и подлетает
+  if (flipping) {
+    const p = Math.min(1, (now - animStart) / ANIM_MS);
+    const e = 1 - Math.pow(1 - p, 3);
+    flipper.rotation.x = animFrom + (animTo - animFrom) * e;
+    flipper.position.z = 0.6 + Math.sin(p * Math.PI) * 0.6;
+    if (p >= 1) {
+      flipping = false;
+      flipper.position.z = 0.6;
+      statusEl.textContent = pendingResult;
+      statusEl.style.color = pendingResult === 'ДА' ? '#ffe98a' : '#ff8a8a';
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+// ---------- камера ----------
+$('start').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    $('start').remove();
+  } catch (err) {
+    alert('Камера недоступна: ' + err.message + '. Открой страницу в Chrome или Safari.');
+  }
+};
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
